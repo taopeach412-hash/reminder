@@ -62,10 +62,9 @@
       <button type="button" class="chip" data-due="none">不限期</button>
     </div>
 
-    <div class="chips" id="repeatChips" role="group" aria-label="新待办多久重复一次">
+    <div class="chips" id="repeatChips" role="group" aria-label="新待办要不要每天做">
       <span class="chips-label">重复</span>
       <button type="button" class="chip" data-repeat="daily">每天</button>
-      <button type="button" class="chip" data-repeat="weekly">每周</button>
     </div>
 
     <ul class="list" id="taskList"></ul>
@@ -114,24 +113,52 @@
 <dialog class="dialog" id="taskEditor">
   <form method="dialog" id="taskEditorForm">
     <h3>改一改</h3>
+
     <div class="field">
       <label for="editTaskText">内容</label>
       <input id="editTaskText" type="text" maxlength="200" required />
     </div>
-    <div class="field-row">
-      <div class="field">
-        <label for="editTaskDue">截止</label>
-        <input id="editTaskDue" type="date" />
-      </div>
-      <div class="field">
-        <label for="editTaskRepeat">重复</label>
-        <select id="editTaskRepeat">
-          <option value="">不重复</option>
-          <option value="daily">每天</option>
-          <option value="weekly">每周</option>
-        </select>
+
+    <div class="field">
+      <span class="field-label">怎么安排</span>
+      <div class="seg" role="group" aria-label="怎么安排">
+        <button type="button" class="seg-btn" data-mode="once">只做一次</button>
+        <button type="button" class="seg-btn" data-mode="daily">每天</button>
+        <button type="button" class="seg-btn" data-mode="weekly">每周</button>
       </div>
     </div>
+
+    <div class="field" id="onceBlock">
+      <label for="editTaskDate">哪天做</label>
+      <input id="editTaskDate" type="date" />
+    </div>
+
+    <div class="repeat-block" id="repeatBlock" hidden>
+      <div class="field-row">
+        <div class="field">
+          <label for="editTaskFrom">从哪天开始</label>
+          <input id="editTaskFrom" type="date" />
+        </div>
+        <div class="field">
+          <label for="editTaskTo">到哪天结束（可不填）</label>
+          <input id="editTaskTo" type="date" />
+        </div>
+      </div>
+
+      <div class="field" id="weekdayBlock" hidden>
+        <span class="field-label">每周哪几天</span>
+        <div class="weekdays" id="weekdayPick" role="group" aria-label="每周哪几天">
+          <button type="button" class="wd" data-wd="1" aria-pressed="false">一</button>
+          <button type="button" class="wd" data-wd="2" aria-pressed="false">二</button>
+          <button type="button" class="wd" data-wd="3" aria-pressed="false">三</button>
+          <button type="button" class="wd" data-wd="4" aria-pressed="false">四</button>
+          <button type="button" class="wd" data-wd="5" aria-pressed="false">五</button>
+          <button type="button" class="wd" data-wd="6" aria-pressed="false">六</button>
+          <button type="button" class="wd" data-wd="0" aria-pressed="false">日</button>
+        </div>
+      </div>
+    </div>
+
     <div class="dialog-actions">
       <button type="button" class="btn-quiet" data-close>取消</button>
       <button type="submit" class="btn-primary">保存</button>
