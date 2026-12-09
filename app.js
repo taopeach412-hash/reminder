@@ -41,7 +41,7 @@ function normTodo(t) {
     id: typeof t.id === 'string' && t.id ? t.id : uid(),
     text: t.text.slice(0, 200),
     due: isYMD(t.due) ? t.due : null,
-    repeat: t.repeat === 'daily' || t.repeat === 'weekly' ? t.repeat : null,
+    repeat: normRepeat(t.repeat, t.due),
     done: !!t.done,
     createdAt: Number(t.createdAt) || Date.now(),
     updatedAt: Number(t.updatedAt) || Date.now(),
@@ -72,8 +72,12 @@ function load() {
   if (!raw) return;
   try {
     const data = JSON.parse(raw);
-    state.todos = Array.isArray(data.todos) ? data.todos.map(normTodo).filter(Boolean) : [];
+    const list = Array.isArray(data.todos) ? data.todos : [];
+    // 旧版只存 'daily'/'weekly' 这种字符串，迁移完顺手写回去，免得每次都要转
+    const needsMigrate = list.some((x) => x && (x.repeat === 'daily' || x.repeat === 'weekly'));
+    state.todos = list.map(normTodo).filter(Boolean);
     state.days = Array.isArray(data.days) ? data.days.map(normDay).filter(Boolean) : [];
+    if (needsMigrate) save();
   } catch {
     /* 坏数据当作空的，不覆盖，让用户能重新导入 */
   }
@@ -135,8 +139,63 @@ function monthDayLong(iso) {
   return `${y}年${m}月${d}日 ${weekdayOf(iso)}`;
 }
 
+const WD_TEXT = ['日', '一', '二', '三', '四', '五', '六'];
+
+/** 把旧版字符串规则和缺失字段，统一成 {from, to, mode, weekdays}。 */
+function normRepeat(raw, due) {
+  const base = isYMD(due) ? due : todayISO();
+  if (raw === 'daily') return { from: base, to: null, mode: 'daily', weekdays: [] };
+  if (raw === 'weekly') {
+    return { from: base, to: null, mode: 'weekly', weekdays: [new Date(dayNum(base) * 864e5).getUTCDay()] };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+
+  const from = isYMD(raw.from) ? raw.from : base;
+  let to = isYMD(raw.to) ? raw.to : null;
+  if (to && dayNum(to) < dayNum(from)) to = from;
+  const mode = raw.mode === 'weekly' ? 'weekly' : 'daily';
+  let weekdays = Array.isArray(raw.weekdays)
+    ? [...new Set(raw.weekdays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))].sort((a, b) => a - b)
+    : [];
+  if (mode === 'weekly' && !weekdays.length) weekdays = [new Date(dayNum(from) * 864e5).getUTCDay()];
+
+  return { from, to, mode, weekdays };
+}
+
+function planMatches(iso, plan) {
+  if (dayNum(iso) < dayNum(plan.from)) return false;
+  if (plan.to && dayNum(iso) > dayNum(plan.to)) return false;
+  if (plan.mode === 'daily') return true;
+  return plan.weekdays.includes(new Date(dayNum(iso) * 864e5).getUTCDay());
+}
+
+/** 从 startIso 这天起（含）找第一个符合规则的日子；找不到返回 null。 */
+function planDateFrom(startIso, plan) {
+  let d = startIso;
+  for (let i = 0; i < 400; i++) {
+    if (plan.to && dayNum(d) > dayNum(plan.to)) return null;
+    if (planMatches(d, plan)) return d;
+    d = addDays(d, 1);
+  }
+  return null;
+}
+
+/** 下一次：严格晚于 afterIso。 */
+function planNext(afterIso, plan) {
+  return planDateFrom(addDays(afterIso, 1), plan);
+}
+
+function planLabel(plan) {
+  if (!plan) return '';
+  const body = plan.mode === 'daily' ? '每天' : '周' + plan.weekdays.map((n) => WD_TEXT[n]).join('、周');
+  const bits = [body];
+  if (plan.to) bits.push('到 ' + monthDayShort(plan.to));
+  if (dayNum(plan.from) > dayNum(todayISO())) bits.push(monthDayShort(plan.from) + '起');
+  return bits.join(' · ');
+}
+
 function repeatLabel(repeat) {
-  return repeat === 'daily' ? '每天' : repeat === 'weekly' ? '每周' : '';
+  return planLabel(repeat);
 }
 
 function quote(text) {
@@ -306,14 +365,25 @@ function dayRowHTML({ d, occ, diff }) {
 }
 
 /* ── 操作 ──────────────────────────────────────────── */
-function addTask(text, due, repeat) {
+function addTask(text, due, repeatMode) {
   const clean = text.trim();
   if (!clean) return false;
+
+  let repeat = null;
+  let finalDue = due || null;
+
+  if (repeatMode === 'daily') {
+    const from = due || todayISO();
+    repeat = { from, to: null, mode: 'daily', weekdays: [] };
+    const startFrom = dayNum(from) > dayNum(todayISO()) ? from : todayISO();
+    finalDue = planDateFrom(startFrom, repeat);
+  }
+
   state.todos.push({
     id: uid(),
     text: clean.slice(0, 200),
-    due: due || null,
-    repeat: repeat === 'daily' || repeat === 'weekly' ? repeat : null,
+    due: finalDue,
+    repeat,
     done: false,
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -323,22 +393,26 @@ function addTask(text, due, repeat) {
   return true;
 }
 
-/** 重复的事做完一次：不归档，直接滚到下一次。 */
-function completeRepeating(t) {
-  const step = t.repeat === 'weekly' ? 7 : 1;
+/** 重复的事做完一次：滚到下一个符合规则的日子；超出范围就收尾。 */
+function completePlanned(t) {
   const today = todayISO();
-  const base = t.due || today;
-  let nextDue = addDays(base, step);
-  // 补做一条很久以前的重复任务时，一路推到明天（今天这份刚刚做完）
-  let guard = 0;
-  while (dayDiff(today, nextDue) <= 0 && guard++ < 500) nextDue = addDays(nextDue, step);
-
-  t.due = nextDue;
-  t.done = false;
+  const anchor = t.due && dayNum(t.due) > dayNum(today) ? t.due : today;
+  const next = planNext(anchor, t.repeat);
   t.updatedAt = Date.now();
+
+  if (next) {
+    t.due = next;
+    t.done = false;
+    save();
+    render();
+    showToast(`完成一次，下次 ${monthDayShort(next)}。`);
+    return;
+  }
+
+  t.done = true;
   save();
   render();
-  showToast(`完成一次，下次 ${monthDayShort(nextDue)}。`);
+  showToast('这是计划里最后一次，已经收尾了。');
 }
 
 function deleteTodo(id) {
@@ -400,14 +474,43 @@ function showToast(message, action) {
 }
 
 /* ── 编辑弹层 ──────────────────────────────────────── */
+let editMode = 'once';
+let editWeekdays = new Set();
+
 function openTaskEditor(id) {
   const t = state.todos.find((x) => x.id === id);
   if (!t) return;
   editingTaskId = id;
   $('#editTaskText').value = t.text;
-  $('#editTaskDue').value = t.due || '';
-  $('#editTaskRepeat').value = t.repeat || '';
+
+  if (t.repeat) {
+    editMode = t.repeat.mode;
+    editWeekdays = new Set(t.repeat.weekdays);
+    $('#editTaskFrom').value = t.repeat.from;
+    $('#editTaskTo').value = t.repeat.to || '';
+    $('#editTaskDate').value = t.due || t.repeat.from;
+  } else {
+    editMode = 'once';
+    editWeekdays = new Set();
+    $('#editTaskDate').value = t.due || todayISO();
+    $('#editTaskFrom').value = t.due || todayISO();
+    $('#editTaskTo').value = '';
+  }
+
+  renderEditorMode();
   $('#taskEditor').showModal();
+}
+
+function renderEditorMode() {
+  document.querySelectorAll('[data-mode]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.mode === editMode));
+  });
+  $('#onceBlock').hidden = editMode !== 'once';
+  $('#repeatBlock').hidden = editMode === 'once';
+  $('#weekdayBlock').hidden = editMode !== 'weekly';
+  document.querySelectorAll('[data-wd]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(editWeekdays.has(Number(b.dataset.wd))));
+  });
 }
 
 function openDayEditor(id) {
@@ -513,7 +616,7 @@ function bind() {
       const t = state.todos.find((x) => x.id === id);
       if (!t) return;
       if (t.repeat && !t.done) {
-        completeRepeating(t);
+        completePlanned(t);
         return;
       }
       t.done = !t.done;
@@ -565,9 +668,26 @@ function bind() {
     if (!t) return;
     const text = $('#editTaskText').value.trim();
     if (!text) return;
+
+    if (editMode === 'once') {
+      t.repeat = null;
+      t.due = $('#editTaskDate').value || null;
+    } else {
+      const from = $('#editTaskFrom').value || todayISO();
+      const to = $('#editTaskTo').value || null;
+      if (editMode === 'weekly' && !editWeekdays.size) {
+        showToast('每周至少选一天。');
+        return;
+      }
+      const plan = normRepeat({ from, to, mode: editMode, weekdays: [...editWeekdays] }, from);
+      const startFrom = dayNum(from) > dayNum(todayISO()) ? from : todayISO();
+      const nextDate = planDateFrom(startFrom, plan);
+      t.repeat = plan;
+      t.due = nextDate;
+      if (!nextDate) showToast('这个范围里排不出日子，检查一下起止日期。');
+    }
+
     t.text = text.slice(0, 200);
-    t.due = $('#editTaskDue').value || null;
-    t.repeat = $('#editTaskRepeat').value || null;
     t.updatedAt = Date.now();
     $('#taskEditor').close();
     save();
@@ -590,6 +710,22 @@ function bind() {
     $('#dayEditor').close();
     save();
     render();
+  });
+
+  $('#taskEditor').addEventListener('click', (e) => {
+    const modeBtn = e.target.closest('[data-mode]');
+    if (modeBtn) {
+      editMode = modeBtn.dataset.mode;
+      renderEditorMode();
+      return;
+    }
+    const wdBtn = e.target.closest('[data-wd]');
+    if (wdBtn) {
+      const n = Number(wdBtn.dataset.wd);
+      if (editWeekdays.has(n)) editWeekdays.delete(n);
+      else editWeekdays.add(n);
+      renderEditorMode();
+    }
   });
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
