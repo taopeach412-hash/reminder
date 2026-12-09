@@ -1,0 +1,864 @@
+'use strict';
+
+/* ── 日期与文字的小工具 ─────────────────────────────── */
+const KEY = 'remind.v1';
+const WD = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const p2 = (n) => String(n).padStart(2, '0');
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (sel) => document.querySelector(sel);
+
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+};
+const dayNum = (iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 864e5;
+};
+const dayDiff = (fromISO, toISO) => dayNum(toISO) - dayNum(fromISO);
+const addDays = (iso, n) => {
+  const t = new Date(dayNum(iso) * 864e5 + n * 864e5);
+  return `${t.getUTCFullYear()}-${p2(t.getUTCMonth() + 1)}-${p2(t.getUTCDate())}`;
+};
+const weekdayOf = (iso) => WD[new Date(dayNum(iso) * 864e5).getUTCDay()];
+const isYMD = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const uid = () =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+/* ── 数据 ──────────────────────────────────────────── */
+const state = { todos: [], days: [] };
+let pendingDue = null;
+let pendingRepeat = null;
+let toastTimer = 0;
+let editingTaskId = null;
+let editingDayId = null;
+
+function normTodo(t) {
+  if (!t || typeof t !== 'object' || typeof t.text !== 'string' || !t.text.trim()) return null;
+  return {
+    id: typeof t.id === 'string' && t.id ? t.id : uid(),
+    text: t.text.slice(0, 200),
+    due: isYMD(t.due) ? t.due : null,
+    repeat: t.repeat === 'daily' || t.repeat === 'weekly' ? t.repeat : null,
+    done: !!t.done,
+    createdAt: Number(t.createdAt) || Date.now(),
+    updatedAt: Number(t.updatedAt) || Date.now(),
+  };
+}
+
+function normDay(d) {
+  if (!d || typeof d !== 'object' || typeof d.title !== 'string' || !d.title.trim() || !isYMD(d.date)) return null;
+  return {
+    id: typeof d.id === 'string' && d.id ? d.id : uid(),
+    title: d.title.slice(0, 80),
+    date: d.date,
+    yearly: !!d.yearly,
+    tag: typeof d.tag === 'string' ? d.tag.slice(0, 12) : '',
+    note: typeof d.note === 'string' ? d.note.slice(0, 400) : '',
+    createdAt: Number(d.createdAt) || Date.now(),
+    updatedAt: Number(d.updatedAt) || Date.now(),
+  };
+}
+
+function load() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(KEY);
+  } catch {
+    return;
+  }
+  if (!raw) return;
+  try {
+    const data = JSON.parse(raw);
+    state.todos = Array.isArray(data.todos) ? data.todos.map(normTodo).filter(Boolean) : [];
+    state.days = Array.isArray(data.days) ? data.days.map(normDay).filter(Boolean) : [];
+  } catch {
+    /* 坏数据当作空的，不覆盖，让用户能重新导入 */
+  }
+}
+
+function save() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ v: 1, todos: state.todos, days: state.days }));
+  } catch {
+    showToast('存不下了：浏览器存储被禁用或已满。');
+  }
+}
+
+/* ── 摘要与格式化 ──────────────────────────────────── */
+function yearlyOccurrence(dateISO, todayIso) {
+  const [, m, d] = dateISO.split('-').map(Number);
+  const ty = Number(todayIso.slice(0, 4));
+  const mk = (y) => {
+    const t = new Date(Date.UTC(y, m - 1, d));
+    return `${t.getUTCFullYear()}-${p2(t.getUTCMonth() + 1)}-${p2(t.getUTCDate())}`;
+  };
+  let cand = mk(ty);
+  if (dayNum(cand) < dayNum(todayIso)) cand = mk(ty + 1);
+  return cand;
+}
+
+function upcomingDays(limit) {
+  const t = todayISO();
+  return state.days
+    .map((d) => {
+      const occ = d.yearly ? yearlyOccurrence(d.date, t) : d.date;
+      return { d, occ, diff: dayDiff(t, occ) };
+    })
+    .filter((row) => row.diff >= 0)
+    .sort((a, b) => a.diff - b.diff)
+    .slice(0, limit);
+}
+
+function dueLabel(due) {
+  if (!due) return null;
+  const t = todayISO();
+  const d = dayDiff(t, due);
+  const md = monthDayShort(due);
+  if (d < 0) return { text: `逾期 ${-d} 天 · ${md}`, cls: 'late' };
+  if (d === 0) return { text: `今天 · ${md}`, cls: 'today' };
+  if (d === 1) return { text: `明天 · ${md}`, cls: '' };
+  if (d <= 7) return { text: `${d} 天后 · ${weekdayOf(due)}`, cls: '' };
+  return { text: md, cls: '' };
+}
+
+function monthDayShort(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const ty = Number(todayISO().slice(0, 4));
+  return y === ty ? `${m}月${d}日` : `${y}年${m}月${d}日`;
+}
+
+function monthDayLong(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${y}年${m}月${d}日 ${weekdayOf(iso)}`;
+}
+
+function repeatLabel(repeat) {
+  return repeat === 'daily' ? '每天' : repeat === 'weekly' ? '每周' : '';
+}
+
+function quote(text) {
+  return `<span class="nowrap">「${esc(text)}」</span>`;
+}
+
+function summaryHTML() {
+  const t = todayISO();
+  const open = state.todos.filter((x) => !x.done);
+  const late = open
+    .filter((x) => x.due && dayDiff(t, x.due) < 0)
+    .sort((a, b) => a.due.localeCompare(b.due));
+  const dueToday = open.filter((x) => x.due === t);
+  const bits = [];
+
+  if (open.length === 0) {
+    bits.push('手上没有待办。');
+  } else if (late.length) {
+    bits.push(`欠着 <strong>${late.length}</strong> 件事，最近的${quote(late[0].text)}已经逾期 ${-dayDiff(t, late[0].due)} 天。`);
+  } else if (dueToday.length) {
+    bits.push(`今天 <strong>${dueToday.length}</strong> 件事，先做${quote(dueToday[0].text)}。`);
+  } else {
+    bits.push(`今天没有到期的，后面还排着 <strong>${open.length}</strong> 件。`);
+  }
+
+  const next = upcomingDays(1)[0];
+  if (next) {
+    if (next.diff === 0) bits.push(`今天就是${quote(next.d.title)}。`);
+    else bits.push(`最近的日子是 <strong>${next.diff}</strong> 天后的${quote(next.d.title)}。`);
+  }
+
+  return bits.join(' ');
+}
+
+/* ── 渲染 ──────────────────────────────────────────── */
+const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4.8h6V7M6.5 7l.8 12.2h9.4L17.5 7"/></svg>';
+
+function render() {
+  renderMasthead();
+  renderChips();
+  renderTasks();
+  renderDays();
+}
+
+function renderMasthead() {
+  const t = todayISO();
+  const [y, m, d] = t.split('-').map(Number);
+  $('#todayNum').textContent = d;
+  $('#todayWeek').textContent = weekdayOf(t);
+  $('#todayYm').textContent = `${y}年${m}月`;
+  $('#summary').innerHTML = summaryHTML();
+}
+
+function renderChips() {
+  const t = todayISO();
+  const dow = new Date(dayNum(t) * 864e5).getUTCDay();
+  const map = {
+    today: t,
+    tomorrow: addDays(t, 1),
+    week: addDays(t, (7 - dow) % 7),
+    none: null,
+  };
+  document.querySelectorAll('[data-due]').forEach((btn) => {
+    const key = btn.dataset.due;
+    btn.setAttribute('aria-pressed', String((map[key] ?? null) === pendingDue ? 'true' : 'false'));
+  });
+  document.querySelectorAll('[data-repeat]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.repeat === pendingRepeat));
+  });
+}
+
+function taskHTML(t) {
+  const meta = dueLabel(t.due);
+  const repeat = repeatLabel(t.repeat);
+  const metaText = [repeat, meta && meta.text].filter(Boolean).join(' · ');
+  return `<li class="task${t.done ? ' done' : ''}" data-id="${esc(t.id)}">
+  <button type="button" class="check${t.done ? ' on' : ''}" aria-pressed="${t.done}" aria-label="${t.done ? '标记未完成' : '标记完成'}"></button>
+  <button type="button" class="task-body">
+    <span class="task-text">${esc(t.text)}</span>
+    ${metaText ? `<span class="task-meta ${meta ? meta.cls : ''}">${esc(metaText)}</span>` : ''}
+  </button>
+  <button type="button" class="del" aria-label="删除">${ICON_TRASH}</button>
+</li>`;
+}
+
+function renderTasks() {
+  const t = todayISO();
+  const open = state.todos.filter((x) => !x.done);
+  const done = state.todos.filter((x) => x.done);
+  const late = [];
+  const dueToday = [];
+  const soon = [];
+  const later = [];
+  const someday = [];
+
+  for (const x of open) {
+    if (!x.due) {
+      someday.push(x);
+      continue;
+    }
+    const d = dayDiff(t, x.due);
+    if (d < 0) late.push(x);
+    else if (d === 0) dueToday.push(x);
+    else if (d <= 7) soon.push(x);
+    else later.push(x);
+  }
+
+  const byDue = (a, b) => a.due.localeCompare(b.due);
+  const byBirth = (a, b) => a.createdAt - b.createdAt;
+  late.sort(byDue);
+  dueToday.sort(byBirth);
+  soon.sort(byDue);
+  later.sort(byDue);
+  someday.sort(byBirth);
+  done.sort((a, b) => b.updatedAt - a.updatedAt);
+
+  const groups = [
+    [late, '已经逾期', 'late'],
+    [dueToday, '今天', ''],
+    [soon, '未来七天', ''],
+    [later, '以后', ''],
+    [someday, '没写期限', ''],
+    [done, `已完成 ${done.length}`, ''],
+  ];
+
+  let html = '';
+  for (const [items, title, cls] of groups) {
+    if (!items.length) continue;
+    html += `<li class="group-head ${cls}">${title}</li>` + items.map(taskHTML).join('');
+  }
+  $('#taskList').innerHTML = html;
+  $('#taskEmpty').hidden = state.todos.length > 0;
+  $('#taskCount').textContent = open.length ? String(open.length) : '';
+}
+
+function renderDays() {
+  const t = todayISO();
+  const rows = state.days.map((d) => {
+    const occ = d.yearly ? yearlyOccurrence(d.date, t) : d.date;
+    return { d, occ, diff: dayDiff(t, occ) };
+  });
+  rows.sort((a, b) => (a.diff < 0 ? 1e7 : a.diff) - (b.diff < 0 ? 1e7 : b.diff));
+
+  $('#dayList').innerHTML = rows.map(dayRowHTML).join('');
+  $('#dayEmpty').hidden = state.days.length > 0;
+  $('#dayCount').textContent = state.days.length ? String(state.days.length) : '';
+}
+
+function dayRowHTML({ d, occ, diff }) {
+  const past = diff < 0;
+  const big = diff === 0 ? '今天' : String(Math.abs(diff));
+  const sub = diff === 0 ? '' : past ? '天前' : '天后';
+  const badges =
+    (d.yearly ? '<span class="badge">每年</span>' : '') +
+    (d.tag ? `<span class="badge">${esc(d.tag)}</span>` : '');
+  const note = d.note ? `<span class="day-note">${esc(d.note)}</span>` : '';
+
+  return `<li class="${past ? 'day past' : diff > 60 ? 'day far' : 'day'}" data-id="${esc(d.id)}">
+  <div class="day-count"><b class="${diff === 0 ? 'word' : ''}">${big}</b>${sub ? `<span>${sub}</span>` : ''}</div>
+  <button type="button" class="day-body">
+    <span class="day-title">${esc(d.title)}${badges}</span>
+    <span class="day-meta">${monthDayLong(occ)}</span>
+    ${note}
+  </button>
+  <button type="button" class="del" aria-label="删除">${ICON_TRASH}</button>
+</li>`;
+}
+
+/* ── 操作 ──────────────────────────────────────────── */
+function addTask(text, due, repeat) {
+  const clean = text.trim();
+  if (!clean) return false;
+  state.todos.push({
+    id: uid(),
+    text: clean.slice(0, 200),
+    due: due || null,
+    repeat: repeat === 'daily' || repeat === 'weekly' ? repeat : null,
+    done: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  save();
+  render();
+  return true;
+}
+
+/** 重复的事做完一次：不归档，直接滚到下一次。 */
+function completeRepeating(t) {
+  const step = t.repeat === 'weekly' ? 7 : 1;
+  const today = todayISO();
+  const base = t.due || today;
+  let nextDue = addDays(base, step);
+  // 补做一条很久以前的重复任务时，一路推到明天（今天这份刚刚做完）
+  let guard = 0;
+  while (dayDiff(today, nextDue) <= 0 && guard++ < 500) nextDue = addDays(nextDue, step);
+
+  t.due = nextDue;
+  t.done = false;
+  t.updatedAt = Date.now();
+  save();
+  render();
+  showToast(`完成一次，下次 ${monthDayShort(nextDue)}。`);
+}
+
+function deleteTodo(id) {
+  const idx = state.todos.findIndex((x) => x.id === id);
+  if (idx < 0) return;
+  const [item] = state.todos.splice(idx, 1);
+  save();
+  render();
+  showToast(`删掉了「${clip(item.text)}」`, {
+    label: '撤销',
+    run: () => {
+      state.todos.push(item);
+      save();
+      render();
+    },
+  });
+}
+
+function deleteDay(id) {
+  const idx = state.days.findIndex((x) => x.id === id);
+  if (idx < 0) return;
+  const [item] = state.days.splice(idx, 1);
+  save();
+  render();
+  showToast(`删掉了「${clip(item.title)}」`, {
+    label: '撤销',
+    run: () => {
+      state.days.push(item);
+      save();
+      render();
+    },
+  });
+}
+
+function clip(s) {
+  const str = String(s);
+  return str.length > 16 ? str.slice(0, 16) + '…' : str;
+}
+
+function showToast(message, action) {
+  const el = $('#toast');
+  el.replaceChildren(document.createTextNode(message));
+  if (action) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      el.hidden = true;
+      action.run();
+    });
+    el.append(btn);
+  }
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+  }, action ? 6000 : 2600);
+}
+
+/* ── 编辑弹层 ──────────────────────────────────────── */
+function openTaskEditor(id) {
+  const t = state.todos.find((x) => x.id === id);
+  if (!t) return;
+  editingTaskId = id;
+  $('#editTaskText').value = t.text;
+  $('#editTaskDue').value = t.due || '';
+  $('#editTaskRepeat').value = t.repeat || '';
+  $('#taskEditor').showModal();
+}
+
+function openDayEditor(id) {
+  const d = state.days.find((x) => x.id === id);
+  if (!d) return;
+  editingDayId = id;
+  $('#editDayTitle').value = d.title;
+  $('#editDayDate').value = d.date;
+  $('#editDayTag').value = d.tag;
+  $('#editDayYearly').checked = d.yearly;
+  $('#editDayNote').value = d.note;
+  $('#dayEditor').showModal();
+}
+
+/* ── 备份 ──────────────────────────────────────────── */
+function exportBackup() {
+  const payload = {
+    v: 1,
+    app: 'reminder',
+    exportedAt: new Date().toISOString(),
+    todos: state.todos,
+    days: state.days,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `remind-备份-${todayISO()}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`已导出 ${state.todos.length} 条待办、${state.days.length} 个日子。`);
+}
+
+function mergeById(current, incoming) {
+  const map = new Map(current.map((x) => [x.id, x]));
+  for (const item of incoming) {
+    const cur = map.get(item.id);
+    if (!cur || (item.updatedAt || 0) > (cur.updatedAt || 0)) map.set(item.id, item);
+  }
+  return [...map.values()];
+}
+
+async function importBackup(file) {
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    showToast('这个文件读不出来，不是备份文件？');
+    return;
+  }
+  const todos = Array.isArray(data.todos) ? data.todos.map(normTodo).filter(Boolean) : [];
+  const days = Array.isArray(data.days) ? data.days.map(normDay).filter(Boolean) : [];
+  if (!todos.length && !days.length) {
+    showToast('文件里没有能导入的条目。');
+    return;
+  }
+  const before = state.todos.length + state.days.length;
+  state.todos = mergeById(state.todos, todos);
+  state.days = mergeById(state.days, days);
+  save();
+  render();
+  const added = state.todos.length + state.days.length - before;
+  showToast(added > 0 ? `导入了 ${added} 条新记录。` : '内容都和现有的重复，没有改动。');
+}
+
+/* ── 事件 ──────────────────────────────────────────── */
+function bind() {
+  $('#taskForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('#taskInput');
+    if (addTask(input.value, pendingDue, pendingRepeat)) {
+      input.value = '';
+      input.focus();
+    }
+  });
+
+  $('#dueChips').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-due]');
+    if (!btn) return;
+    const t = todayISO();
+    const dow = new Date(dayNum(t) * 864e5).getUTCDay();
+    const map = { today: t, tomorrow: addDays(t, 1), week: addDays(t, (7 - dow) % 7), none: null };
+    pendingDue = map[btn.dataset.due] ?? null;
+    renderChips();
+    $('#taskInput').focus();
+  });
+
+  $('#repeatChips').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-repeat]');
+    if (!btn) return;
+    pendingRepeat = pendingRepeat === btn.dataset.repeat ? null : btn.dataset.repeat;
+    renderChips();
+    $('#taskInput').focus();
+  });
+
+  $('#taskList').addEventListener('click', (e) => {
+    const li = e.target.closest('li.task');
+    if (!li) return;
+    const id = li.dataset.id;
+    if (e.target.closest('.check')) {
+      const t = state.todos.find((x) => x.id === id);
+      if (!t) return;
+      if (t.repeat && !t.done) {
+        completeRepeating(t);
+        return;
+      }
+      t.done = !t.done;
+      t.updatedAt = Date.now();
+      save();
+      render();
+    } else if (e.target.closest('.del')) {
+      deleteTodo(id);
+    } else if (e.target.closest('.task-body')) {
+      openTaskEditor(id);
+    }
+  });
+
+  $('#dayForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = $('#dayTitle').value.trim();
+    const date = $('#dayDate').value;
+    if (!title || !isYMD(date)) return;
+    state.days.push({
+      id: uid(),
+      title: title.slice(0, 80),
+      date,
+      yearly: $('#dayYearly').checked,
+      tag: $('#dayTag').value.trim().slice(0, 12),
+      note: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    save();
+    render();
+    $('#dayTitle').value = '';
+    $('#dayTag').value = '';
+    $('#dayYearly').checked = false;
+    $('#dayTitle').focus();
+    showToast('记下了。');
+  });
+
+  $('#dayList').addEventListener('click', (e) => {
+    const li = e.target.closest('li.day');
+    if (!li) return;
+    const id = li.dataset.id;
+    if (e.target.closest('.del')) deleteDay(id);
+    else if (e.target.closest('.day-body')) openDayEditor(id);
+  });
+
+  $('#taskEditorForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const t = state.todos.find((x) => x.id === editingTaskId);
+    if (!t) return;
+    const text = $('#editTaskText').value.trim();
+    if (!text) return;
+    t.text = text.slice(0, 200);
+    t.due = $('#editTaskDue').value || null;
+    t.repeat = $('#editTaskRepeat').value || null;
+    t.updatedAt = Date.now();
+    $('#taskEditor').close();
+    save();
+    render();
+  });
+
+  $('#dayEditorForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const d = state.days.find((x) => x.id === editingDayId);
+    if (!d) return;
+    const title = $('#editDayTitle').value.trim();
+    const date = $('#editDayDate').value;
+    if (!title || !isYMD(date)) return;
+    d.title = title.slice(0, 80);
+    d.date = date;
+    d.yearly = $('#editDayYearly').checked;
+    d.tag = $('#editDayTag').value.trim().slice(0, 12);
+    d.note = $('#editDayNote').value.slice(0, 400);
+    d.updatedAt = Date.now();
+    $('#dayEditor').close();
+    save();
+    render();
+  });
+
+  document.querySelectorAll('[data-close]').forEach((btn) => {
+    btn.addEventListener('click', () => btn.closest('dialog').close());
+  });
+
+  $('#btnExport').addEventListener('click', exportBackup);
+  $('#btnImport').addEventListener('click', () => $('#fileImport').click());
+  $('#fileImport').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (file) importBackup(file);
+  });
+
+  // 页面开着过午夜：把"今天"重新算一遍
+  let lastDay = todayISO();
+  setInterval(() => {
+    if (todayISO() !== lastDay) {
+      lastDay = todayISO();
+      render();
+    }
+  }, 60000);
+}
+
+/* ── 启动 ──────────────────────────────────────────── */
+load();
+bind();
+
+const dateInput = $('#dayDate');
+if (dateInput && !dateInput.value) dateInput.value = todayISO();
+
+render();
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+/* ── 播报 ────────────────────────────────────────────
+   浏览器不允许页面在用户动过手之前发声（实测 speak() 返回 not-allowed），
+   所以"打开就念"是这么做的：先试着直接念，被拦了就等页面里第一次点击。
+   ──────────────────────────────────────────────────── */
+const SETTINGS_KEY = 'remind.settings.v1';
+let settings = { autoSpeak: true, lastSpoken: '' };
+let lastSpeakAt = 0;
+let pendingAutoSpeak = false;
+
+const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+function cnNum(n) {
+  if (n < 10) return CN_DIGITS[n];
+  if (n === 10) return '十';
+  if (n < 20) return '十' + CN_DIGITS[n % 10];
+  const tens = Math.floor(n / 10);
+  const ones = n % 10;
+  return CN_DIGITS[tens] + '十' + (ones ? CN_DIGITS[ones] : '');
+}
+
+function loadSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      settings = {
+        autoSpeak: raw.autoSpeak !== false,
+        lastSpoken: typeof raw.lastSpoken === 'string' ? raw.lastSpoken : '',
+      };
+    }
+  } catch {
+    /* 读不出来就用默认值 */
+  }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    /* 存不下就算了，不影响别的 */
+  }
+}
+
+/** 念到一半的标题要短，不然一句话就超时了。 */
+function speakName(text) {
+  const s = String(text).replace(/[「」『』《》"'（）()\[\]【】]/g, ' ').replace(/\s+/g, ' ').trim();
+  return s.length > 14 ? s.slice(0, 14) : s;
+}
+
+/** 量词前的 2 说"两"更自然（两件、两天），日期里的 2 仍然是"二"（二月二日）。 */
+function cnCount(n) {
+  return n === 2 ? '两' : cnNum(n);
+}
+
+function buildSpeechText() {
+  const t = todayISO();
+  const open = state.todos.filter((x) => !x.done);
+  const late = open
+    .filter((x) => x.due && dayDiff(t, x.due) < 0)
+    .sort((a, b) => a.due.localeCompare(b.due));
+  const dueToday = open.filter((x) => x.due === t);
+  const [, M, D] = t.split('-').map(Number);
+  const week = '日一二三四五六'[new Date(dayNum(t) * 864e5).getUTCDay()];
+  const head = `今天是${cnNum(M)}月${cnNum(D)}日，星期${week}`;
+  let body;
+
+  if (open.length === 0) {
+    body = '手上没有待办。';
+  } else if (late.length) {
+    body = `有${cnCount(late.length)}件已经逾期，最近的是${speakName(late[0].text)}，逾期${cnCount(-dayDiff(t, late[0].due))}天。`;
+    if (dueToday.length) body += `今天还有${cnCount(dueToday.length)}件。`;
+  } else if (dueToday.length) {
+    body = `今天有${cnCount(dueToday.length)}件事，先做${speakName(dueToday[0].text)}。`;
+  } else {
+    body = '今天没有到期的事。';
+  }
+
+  return `${head}。${body}`;
+}
+
+// 先调一次，让浏览器把语音列表拉起来（首次 getVoices 常常是空的）
+if ('speechSynthesis' in window) speechSynthesis.getVoices();
+
+/**
+ * 挑中文嗓门。**本地语音优先**：Edge 的"在线自然音"要先从服务器拉音频，
+ * 常常两三秒才出声，容易被当成没声音；本地音立刻响，宁可声音朴素一点。
+ */
+function pickVoice() {
+  if (!('speechSynthesis' in window)) return null;
+  const voices = speechSynthesis.getVoices();
+  if (!voices.length) return null;
+
+  const zh = voices.filter((v) => /^zh/i.test(v.lang));
+  const rank = (list) => {
+    for (const re of [/Neural|Natural/i, /Google/i, /Xiaoxiao|Yunxi|Huihui|Kangkang|Yaoyao/i]) {
+      const hit = list.find((v) => re.test(v.name));
+      if (hit) return hit;
+    }
+    return list.find((v) => /zh-CN/i.test(v.lang)) || list[0];
+  };
+
+  return rank(zh.filter((v) => v.localService)) || rank(zh) || voices[0];
+}
+
+/**
+ * 念一句话。resolve 的值说明结果：
+ *   'ok'         真的开始念了
+ *   'not-allowed' 浏览器要求用户先动一下手
+ *   'timeout'    迟迟没开始（可能只是慢，不一定是错）
+ *   'network' / 'synthesis-failed' / 'error'  语音引擎本身出问题
+ */
+function speakOnce(text) {
+  return new Promise((resolve) => {
+    if (!('speechSynthesis' in window)) {
+      resolve('unsupported');
+      return;
+    }
+    try {
+      speechSynthesis.cancel();
+    } catch {
+      /* 没在念时 cancel 会抛，忽略 */
+    }
+
+    const u = new SpeechSynthesisUtterance(text);
+    const voice = pickVoice();
+    if (voice) {
+      u.voice = voice;
+      u.lang = voice.lang;
+    } else {
+      u.lang = 'zh-CN';
+    }
+    u.rate = 1;
+
+    let settled = false;
+    const finish = (reason) => {
+      if (settled) return;
+      settled = true;
+      resolve(reason);
+    };
+    u.onstart = () => finish('ok');
+    u.onerror = (e) => finish((e && e.error) || 'error');
+    try {
+      speechSynthesis.speak(u);
+    } catch {
+      finish('error');
+    }
+    // 在线语音要先下载，给足 4 秒；超时只表示"还没开始"，不代表被拦
+    setTimeout(() => finish('timeout'), 4000);
+  });
+}
+
+async function speakNow(force) {
+  if (!force && Date.now() - lastSpeakAt < 1500) return false;
+  lastSpeakAt = Date.now();
+  pendingAutoSpeak = false;
+
+  const btn = $('#btnSpeak');
+  btn.classList.add('speaking');
+  const reason = await speakOnce(buildSpeechText());
+  btn.classList.remove('speaking');
+
+  if (reason === 'ok') {
+    settings.lastSpoken = todayISO();
+    saveSettings();
+    return true;
+  }
+
+  if (reason === 'unsupported') {
+    showToast('这个浏览器没有语音合成功能，念不了。');
+  } else if (reason === 'not-allowed') {
+    showToast('浏览器还不让出声：先点一下页面空白处，再点这个喇叭。');
+  } else if (reason === 'network' || reason === 'synthesis-failed' || reason === 'error') {
+    showToast('语音引擎没能出声（' + reason + '）。');
+  }
+  // timeout 不报警：在线语音只是慢，别误报
+  return false;
+}
+
+function renderSpeakButton() {
+  const btn = $('#btnAutoSpeak');
+  btn.setAttribute('aria-pressed', String(settings.autoSpeak));
+  btn.title = settings.autoSpeak ? '每天自动播报（开着）' : '每天自动播报（关着）';
+}
+
+/** 打开页面时念一遍；被拦就等用户第一次碰页面。 */
+function armAutoSpeak() {
+  if (!settings.autoSpeak) return;
+  if (settings.lastSpoken === todayISO()) return;
+
+  pendingAutoSpeak = true;
+  speakOnce(buildSpeechText()).then((reason) => {
+    if (reason === 'ok') {
+      pendingAutoSpeak = false;
+      settings.lastSpoken = todayISO();
+      saveSettings();
+      return;
+    }
+
+    const onFirstTouch = (e) => {
+      // 用户如果正要去关自动播报，别在这时候还念一句
+      if (e.target && e.target.closest && e.target.closest('#btnAutoSpeak')) return;
+      document.removeEventListener('pointerdown', onFirstTouch, true);
+      if (!pendingAutoSpeak || !settings.autoSpeak || settings.lastSpoken === todayISO()) return;
+      speakNow(false);
+    };
+    document.addEventListener('pointerdown', onFirstTouch, true);
+  });
+}
+
+loadSettings();
+renderSpeakButton();
+
+$('#btnSpeak').addEventListener('click', () => speakNow(true));
+
+$('#btnAutoSpeak').addEventListener('click', () => {
+  settings.autoSpeak = !settings.autoSpeak;
+  if (settings.autoSpeak) {
+    settings.lastSpoken = '';
+    saveSettings();
+    renderSpeakButton();
+    showToast('好，以后每天打开都念一遍。');
+    armAutoSpeak();
+    return;
+  }
+  saveSettings();
+  pendingAutoSpeak = false;
+  renderSpeakButton();
+  try {
+    speechSynthesis.cancel();
+  } catch {
+    /* 没在念就无所谓 */
+  }
+  showToast('自动播报关掉了，想听点左边那个喇叭。');
+});
+
+armAutoSpeak();
