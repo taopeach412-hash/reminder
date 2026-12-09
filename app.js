@@ -740,13 +740,14 @@ function bind() {
     if (file) importBackup(file);
   });
 
-  // 页面开着过午夜：把"今天"重新算一遍
+  // 每分钟：跨天就重算一遍，顺便看看该不该提醒
   let lastDay = todayISO();
   setInterval(() => {
     if (todayISO() !== lastDay) {
       lastDay = todayISO();
       render();
     }
+    checkReminder();
   }, 60000);
 }
 
@@ -768,7 +769,14 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
    所以"打开就念"是这么做的：先试着直接念，被拦了就等页面里第一次点击。
    ──────────────────────────────────────────────────── */
 const SETTINGS_KEY = 'remind.settings.v1';
-let settings = { autoSpeak: true, lastSpoken: '' };
+let settings = {
+  autoSpeak: true,
+  lastSpoken: '',
+  remindAt: '08:00',
+  notifyOn: false,
+  lastBanner: '',
+  lastNotified: '',
+};
 let lastSpeakAt = 0;
 let pendingAutoSpeak = false;
 
@@ -790,6 +798,10 @@ function loadSettings() {
       settings = {
         autoSpeak: raw.autoSpeak !== false,
         lastSpoken: typeof raw.lastSpoken === 'string' ? raw.lastSpoken : '',
+        remindAt: /^\d{2}:\d{2}$/.test(raw.remindAt || '') ? raw.remindAt : '08:00',
+        notifyOn: raw.notifyOn === true,
+        lastBanner: typeof raw.lastBanner === 'string' ? raw.lastBanner : '',
+        lastNotified: typeof raw.lastNotified === 'string' ? raw.lastNotified : '',
       };
     }
   } catch {
@@ -940,12 +952,6 @@ async function speakNow(force) {
   return false;
 }
 
-function renderSpeakButton() {
-  const btn = $('#btnAutoSpeak');
-  btn.setAttribute('aria-pressed', String(settings.autoSpeak));
-  btn.title = settings.autoSpeak ? '每天自动播报（开着）' : '每天自动播报（关着）';
-}
-
 /** 打开页面时念一遍；被拦就等用户第一次碰页面。 */
 function armAutoSpeak() {
   if (!settings.autoSpeak) return;
@@ -961,8 +967,8 @@ function armAutoSpeak() {
     }
 
     const onFirstTouch = (e) => {
-      // 用户如果正要去关自动播报，别在这时候还念一句
-      if (e.target && e.target.closest && e.target.closest('#btnAutoSpeak')) return;
+      // 用户正要去关播报或开设置，别在这时候还念一句
+      if (e.target && e.target.closest && (e.target.closest('#toggleSpeak') || e.target.closest('#btnSettings'))) return;
       document.removeEventListener('pointerdown', onFirstTouch, true);
       if (!pendingAutoSpeak || !settings.autoSpeak || settings.lastSpoken === todayISO()) return;
       speakNow(false);
@@ -971,30 +977,172 @@ function armAutoSpeak() {
   });
 }
 
-loadSettings();
-renderSpeakButton();
+/* ── 每天提醒 ──────────────────────────────────────── */
+function reminderText() {
+  const t = todayISO();
+  const open = state.todos.filter((x) => !x.done);
+  const late = open.filter((x) => x.due && dayDiff(t, x.due) < 0).sort((a, b) => a.due.localeCompare(b.due));
+  const dueToday = open.filter((x) => x.due === t);
+  const total = late.length + dueToday.length;
+  if (!total) return '';
 
-$('#btnSpeak').addEventListener('click', () => speakNow(true));
+  if (late.length) {
+    return `今天 ${total} 件事，其中 ${late.length} 件已逾期，先做「${clip(late[0].text)}」。`;
+  }
+  return `今天 ${total} 件事，先做「${clip(dueToday[0].text)}」。`;
+}
 
-$('#btnAutoSpeak').addEventListener('click', () => {
+function currentHHMM() {
+  const d = new Date();
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
+/** 手机上 new Notification() 会被拒，统一走 service worker。 */
+async function sendNotification(text) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const opts = { body: text, icon: 'icon.svg', badge: 'icon.svg', tag: 'remind-daily' };
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready);
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification('备忘 · 今天要做的事', opts);
+        return true;
+      }
+    }
+    new Notification('备忘 · 今天要做的事', opts);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 开屏和每分钟各跑一次：过了提醒点就亮横幅；系统通知一天只发一次。 */
+function checkReminder() {
+  const text = reminderText();
+  const bar = $('#reminderBar');
+  if (!text) {
+    bar.hidden = true;
+    return;
+  }
+
+  const past = currentHHMM() >= settings.remindAt;
+  if (past && settings.lastBanner !== todayISO()) {
+    $('#reminderText').textContent = text;
+    bar.hidden = false;
+  } else if (!past) {
+    bar.hidden = true;
+  }
+
+  if (past && settings.notifyOn && settings.lastNotified !== todayISO()) {
+    settings.lastNotified = todayISO();
+    saveSettings();
+    sendNotification(text);
+  }
+}
+
+function renderSettingState() {
+  $('#setRemindAt').value = settings.remindAt;
+
+  const sp = $('#toggleSpeak');
+  sp.setAttribute('aria-pressed', String(settings.autoSpeak));
+  sp.textContent = settings.autoSpeak ? '开' : '关';
+
+  const tn = $('#toggleNotify');
+  const hint = $('#notifyHint');
+  if (!('Notification' in window)) {
+    tn.textContent = '不支持';
+    tn.disabled = true;
+    hint.textContent = '这个浏览器没有通知能力';
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    tn.textContent = settings.notifyOn ? '已开启' : '开启';
+    hint.textContent = settings.notifyOn ? '到点会弹出来（页面开着时）' : '点一下开启';
+  } else if (Notification.permission === 'denied') {
+    tn.textContent = '被拦住';
+    hint.textContent = '浏览器拒绝了通知，要去设置里放开';
+  } else {
+    tn.textContent = '开启';
+    hint.textContent = '页面开着时才有效';
+  }
+}
+
+/* ── 设置面板的事件 ────────────────────────────────── */
+$('#btnSettings').addEventListener('click', () => {
+  renderSettingState();
+  $('#settingDialog').showModal();
+});
+
+$('#setRemindAt').addEventListener('change', (e) => {
+  const v = e.target.value;
+  if (!/^\d{2}:\d{2}$/.test(v)) return;
+  settings.remindAt = v;
+  settings.lastBanner = '';
+  settings.lastNotified = '';
+  saveSettings();
+  checkReminder();
+  showToast('提醒时间改成 ' + v + '。');
+});
+
+$('#toggleNotify').addEventListener('click', async () => {
+  if (!('Notification' in window)) {
+    showToast('这个浏览器不支持系统通知。');
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    showToast('通知被浏览器拦住了，要去浏览器设置里放开。');
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    settings.notifyOn = !settings.notifyOn;
+    saveSettings();
+    renderSettingState();
+    showToast(settings.notifyOn ? '好，到点会弹通知。' : '系统通知关掉了，页面里还会亮横幅。');
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm === 'granted') {
+    settings.notifyOn = true;
+    saveSettings();
+    renderSettingState();
+    showToast('好，到点会弹通知。');
+  } else {
+    showToast('没给权限，那就用页面里的横幅提醒。');
+  }
+});
+
+$('#toggleSpeak').addEventListener('click', () => {
   settings.autoSpeak = !settings.autoSpeak;
   if (settings.autoSpeak) {
     settings.lastSpoken = '';
     saveSettings();
-    renderSpeakButton();
+    renderSettingState();
     showToast('好，以后每天打开都念一遍。');
     armAutoSpeak();
     return;
   }
   saveSettings();
   pendingAutoSpeak = false;
-  renderSpeakButton();
+  renderSettingState();
   try {
     speechSynthesis.cancel();
   } catch {
     /* 没在念就无所谓 */
   }
-  showToast('自动播报关掉了，想听点左边那个喇叭。');
+  showToast('自动播报关掉了，想听就点喇叭。');
 });
+
+$('#reminderOk').addEventListener('click', () => {
+  settings.lastBanner = todayISO();
+  saveSettings();
+  $('#reminderBar').hidden = true;
+});
+
+/* ── 启动 ──────────────────────────────────────────── */
+loadSettings();
+renderSettingState();
+checkReminder();
+
+$('#btnSpeak').addEventListener('click', () => speakNow(true));
 
 armAutoSpeak();
