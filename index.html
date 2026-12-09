@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#f4f1e9" />
+<meta name="description" content="个人待办与重要日期，数据只存在这台设备上。" />
+<title>备忘 · 待办与日子</title>
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='12' y='10' width='40' height='44' rx='7' fill='%23fffdf7'/%3E%3Cpath d='M19 10h26a7 7 0 0 1 7 7v9H12v-9a7 7 0 0 1 7-7z' fill='%23b3402a'/%3E%3Cpath d='M22 38l7 7 13-19' fill='none' stroke='%231b1a17' stroke-width='7.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="styles.css" />
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="masthead-top">
+    <div class="today" aria-label="今天">
+      <span class="today-num" id="todayNum">--</span>
+      <div class="today-side">
+        <span class="today-week" id="todayWeek">------</span>
+        <span class="today-ym" id="todayYm">----</span>
+      </div>
+    </div>
+    <div class="tools">
+      <button type="button" class="icon-btn" id="btnSpeak" title="念一遍" aria-label="念一遍今天的事">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.8 9.2a4 4 0 0 1 0 5.6M18.6 6.6a8 8 0 0 1 0 10.8"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btnAutoSpeak" title="每天自动播报" aria-label="每天自动播报" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.2a5 5 0 0 1 5 5v3.6l1.7 3H5.3l1.7-3V9.2a5 5 0 0 1 5-5z"/><path d="M10 19.4a2 2 0 0 0 4 0"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btnExport" title="导出备份" aria-label="导出备份">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btnImport" title="导入备份" aria-label="导入备份">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0 4 4m-4-4L8 8M5 20h14"/></svg>
+      </button>
+      <input type="file" id="fileImport" accept="application/json,.json" hidden />
+    </div>
+  </div>
+  <p class="summary" id="summary">正在读取…</p>
+</header>
+
+<main class="board">
+
+  <section class="panel" aria-labelledby="tasksTitle">
+    <h2 id="tasksTitle">待办 <span class="count" id="taskCount"></span></h2>
+
+    <form class="composer" id="taskForm" autocomplete="off">
+      <label class="sr-only" for="taskInput">新待办</label>
+      <input id="taskInput" type="text" maxlength="200" placeholder="要做什么？回车添加" />
+      <button type="submit" class="btn-add" aria-label="添加待办">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </form>
+
+    <div class="chips" id="dueChips" role="group" aria-label="新待办的截止时间">
+      <span class="chips-label">挂在</span>
+      <button type="button" class="chip" data-due="today">今天</button>
+      <button type="button" class="chip" data-due="tomorrow">明天</button>
+      <button type="button" class="chip" data-due="week">本周日</button>
+      <button type="button" class="chip" data-due="none">不限期</button>
+    </div>
+
+    <div class="chips" id="repeatChips" role="group" aria-label="新待办多久重复一次">
+      <span class="chips-label">重复</span>
+      <button type="button" class="chip" data-repeat="daily">每天</button>
+      <button type="button" class="chip" data-repeat="weekly">每周</button>
+    </div>
+
+    <ul class="list" id="taskList"></ul>
+    <p class="empty" id="taskEmpty" hidden>还没有待办。上面写一件，回车就行。</p>
+  </section>
+
+  <section class="panel" aria-labelledby="daysTitle">
+    <h2 id="daysTitle">重要日期 <span class="count" id="dayCount"></span></h2>
+
+    <form class="day-form" id="dayForm" autocomplete="off">
+      <div class="field">
+        <label for="dayTitle">是什么日子</label>
+        <input id="dayTitle" type="text" maxlength="80" placeholder="例：妈妈的生日" required />
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="dayDate">日期</label>
+          <input id="dayDate" type="date" required />
+        </div>
+        <div class="field">
+          <label for="dayTag">分类</label>
+          <input id="dayTag" type="text" list="tagList" maxlength="12" placeholder="家人" />
+          <datalist id="tagList">
+            <option value="家人"></option><option value="生活"></option>
+            <option value="工作"></option><option value="学习"></option>
+            <option value="健康"></option><option value="其他"></option>
+          </datalist>
+        </div>
+      </div>
+      <label class="check-line">
+        <input id="dayYearly" type="checkbox" />
+        <span>每年都过（生日、纪念日）</span>
+      </label>
+      <button type="submit" class="btn-primary">存下这一天</button>
+    </form>
+
+    <ul class="list" id="dayList"></ul>
+    <p class="empty" id="dayEmpty" hidden>还没有日子。生日、纪念日、要交的东西，都填在上面。</p>
+  </section>
+
+</main>
+
+<footer class="foot">数据只存在这台设备的浏览器里。换设备或清缓存前，先点右上角 ↓ 导出一份。</footer>
+
+<!-- 任务编辑 -->
+<dialog class="dialog" id="taskEditor">
+  <form method="dialog" id="taskEditorForm">
+    <h3>改一改</h3>
+    <div class="field">
+      <label for="editTaskText">内容</label>
+      <input id="editTaskText" type="text" maxlength="200" required />
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="editTaskDue">截止</label>
+        <input id="editTaskDue" type="date" />
+      </div>
+      <div class="field">
+        <label for="editTaskRepeat">重复</label>
+        <select id="editTaskRepeat">
+          <option value="">不重复</option>
+          <option value="daily">每天</option>
+          <option value="weekly">每周</option>
+        </select>
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn-quiet" data-close>取消</button>
+      <button type="submit" class="btn-primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 日期编辑 -->
+<dialog class="dialog" id="dayEditor">
+  <form method="dialog" id="dayEditorForm">
+    <h3>改一改</h3>
+    <div class="field">
+      <label for="editDayTitle">是什么日子</label>
+      <input id="editDayTitle" type="text" maxlength="80" required />
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="editDayDate">日期</label>
+        <input id="editDayDate" type="date" required />
+      </div>
+      <div class="field">
+        <label for="editDayTag">分类</label>
+        <input id="editDayTag" type="text" list="tagList" maxlength="12" />
+      </div>
+    </div>
+    <label class="check-line">
+      <input id="editDayYearly" type="checkbox" />
+      <span>每年都过</span>
+    </label>
+    <div class="field">
+      <label for="editDayNote">备注</label>
+      <textarea id="editDayNote" rows="3" maxlength="400"></textarea>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn-quiet" data-close>取消</button>
+      <button type="submit" class="btn-primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+</body>
+</html>
