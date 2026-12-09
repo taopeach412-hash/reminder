@@ -26,8 +26,8 @@
       <button type="button" class="icon-btn" id="btnSpeak" title="念一遍" aria-label="念一遍今天的事">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path d="M15.8 9.2a4 4 0 0 1 0 5.6M18.6 6.6a8 8 0 0 1 0 10.8"/></svg>
       </button>
-      <button type="button" class="icon-btn" id="btnAutoSpeak" title="每天自动播报" aria-label="每天自动播报" aria-pressed="true">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.2a5 5 0 0 1 5 5v3.6l1.7 3H5.3l1.7-3V9.2a5 5 0 0 1 5-5z"/><path d="M10 19.4a2 2 0 0 0 4 0"/></svg>
+      <button type="button" class="icon-btn" id="btnSettings" title="设置" aria-label="设置">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>
       </button>
       <button type="button" class="icon-btn" id="btnExport" title="导出备份" aria-label="导出备份">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
@@ -40,6 +40,11 @@
   </div>
   <p class="summary" id="summary">正在读取…</p>
 </header>
+
+<div class="reminder-bar" id="reminderBar" hidden>
+  <span class="reminder-text" id="reminderText"></span>
+  <button type="button" class="btn-quiet reminder-ok" id="reminderOk">知道了</button>
+</div>
 
 <main class="board">
 
@@ -195,6 +200,45 @@
     <div class="dialog-actions">
       <button type="button" class="btn-quiet" data-close>取消</button>
       <button type="submit" class="btn-primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 设置 -->
+<dialog class="dialog" id="settingDialog">
+  <form method="dialog" id="settingForm">
+    <h3>设置</h3>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">每天提醒</span>
+        <span class="set-hint">到点提醒你今天要做的事</span>
+      </div>
+      <input type="time" id="setRemindAt" class="set-time" />
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">系统通知</span>
+        <span class="set-hint" id="notifyHint">页面开着时才有效</span>
+      </div>
+      <button type="button" class="btn-quiet set-btn" id="toggleNotify">开启</button>
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">每天自动播报</span>
+        <span class="set-hint">打开应用时用语音念一遍</span>
+      </div>
+      <button type="button" class="btn-quiet set-btn" id="toggleSpeak" aria-pressed="true">开</button>
+    </div>
+
+    <p class="set-note">
+      提醒要靠这个页面（或主屏幕上的 App）开着才会响。彻底关掉之后浏览器不会替你叫醒——纯本地的小应用做不到那一步。
+    </p>
+
+    <div class="dialog-actions">
+      <button type="submit" class="btn-primary">好了</button>
     </div>
   </form>
 </dialog>
