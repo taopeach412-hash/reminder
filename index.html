@@ -248,6 +248,30 @@
 
     <div class="set-row">
       <div class="set-text">
+        <span class="set-title">云端 AI 提醒</span>
+        <span class="set-hint" id="cloudHint">同步到 Worker，由它定时推到 Telegram / 微信</span>
+      </div>
+      <button type="button" class="btn-quiet set-btn" id="toggleCloud" aria-pressed="false">关</button>
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">Worker 地址</span>
+        <span class="set-hint">部署后拿到的 https://xxx.workers.dev</span>
+      </div>
+      <input type="text" id="setCloudUrl" class="set-key" placeholder="https://..." autocomplete="off" />
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">同步口令</span>
+        <span class="set-hint">和 Worker 里配的 SYNC_TOKEN 一致</span>
+      </div>
+      <input type="password" id="setCloudToken" class="set-key" placeholder="同步口令" autocomplete="off" />
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
         <span class="set-title">每天自动播报</span>
         <span class="set-hint">打开应用时用语音念一遍</span>
       </div>
