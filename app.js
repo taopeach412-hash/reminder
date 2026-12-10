@@ -806,7 +806,7 @@ let settings = {
   aiKey: '',
   lastAi: '',
   cloudEnabled: false,
-  cloudUrl: '',
+  cloudUrl: 'https://reminder.peachtao.us.ci',
   cloudToken: '',
   aiMorning: '08:00',
   aiEvening: '20:00',
@@ -840,7 +840,11 @@ function loadSettings() {
         aiKey: typeof raw.aiKey === 'string' ? raw.aiKey : '',
         lastAi: typeof raw.lastAi === 'string' ? raw.lastAi : '',
         cloudEnabled: raw.cloudEnabled === true,
-        cloudUrl: typeof raw.cloudUrl === 'string' ? raw.cloudUrl : '',
+        // 老版本可能填了被污染的 workers.dev，自动换成自定义域名
+        cloudUrl:
+          typeof raw.cloudUrl === 'string' && raw.cloudUrl && !raw.cloudUrl.includes('workers.dev')
+            ? raw.cloudUrl
+            : 'https://reminder.peachtao.us.ci',
         cloudToken: typeof raw.cloudToken === 'string' ? raw.cloudToken : '',
         aiMorning: /^\d{2}:\d{2}$/.test(raw.aiMorning || '') ? raw.aiMorning : '08:00',
         aiEvening: /^\d{2}:\d{2}$/.test(raw.aiEvening || '') ? raw.aiEvening : '20:00',
