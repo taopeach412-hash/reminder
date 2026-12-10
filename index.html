@@ -46,6 +46,11 @@
   <button type="button" class="btn-quiet reminder-ok" id="reminderOk">知道了</button>
 </div>
 
+<div class="reminder-bar ai-bar" id="aiBar" hidden>
+  <span class="reminder-text" id="aiText"></span>
+  <button type="button" class="btn-quiet reminder-ok" id="aiOk">知道了</button>
+</div>
+
 <main class="board">
 
   <section class="panel" aria-labelledby="tasksTitle">
@@ -223,6 +228,22 @@
         <span class="set-hint" id="notifyHint">页面开着时才有效</span>
       </div>
       <button type="button" class="btn-quiet set-btn" id="toggleNotify">开启</button>
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">AI 提醒</span>
+        <span class="set-hint" id="aiHint">填 DeepSeek 的 key 后，每天第一次打开给一句提醒</span>
+      </div>
+      <button type="button" class="btn-quiet set-btn" id="toggleAi" aria-pressed="false">关</button>
+    </div>
+
+    <div class="set-row">
+      <div class="set-text">
+        <span class="set-title">API Key</span>
+        <span class="set-hint">只存在这台设备的浏览器里，不会上传</span>
+      </div>
+      <input type="password" id="setAiKey" class="set-key" placeholder="sk-..." autocomplete="off" />
     </div>
 
     <div class="set-row">
