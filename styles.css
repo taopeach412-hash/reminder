@@ -461,6 +461,25 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .reminder-text { flex: 1 1 auto; min-width: 0; }
 .reminder-ok { flex: 0 0 auto; }
 
+/* AI 提醒用墨蓝色，跟系统提醒的朱红区分开 */
+.ai-bar {
+  background: #eef2f7;
+  border-color: #4a6285;
+}
+.ai-bar .reminder-ok { border-color: #b9c6d8; }
+
+/* 设置里的 API Key 输入框 */
+.set-key {
+  flex: 0 0 200px;
+  min-height: 44px;
+  padding: 0 var(--s2);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.set-key:focus-visible { outline: 2px solid var(--seal); outline-offset: 0; }
+
 /* 设置弹层 */
 .set-row {
   display: flex;
