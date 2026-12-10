@@ -776,6 +776,9 @@ let settings = {
   notifyOn: false,
   lastBanner: '',
   lastNotified: '',
+  aiEnabled: false,
+  aiKey: '',
+  lastAi: '',
 };
 let lastSpeakAt = 0;
 let pendingAutoSpeak = false;
@@ -802,6 +805,9 @@ function loadSettings() {
         notifyOn: raw.notifyOn === true,
         lastBanner: typeof raw.lastBanner === 'string' ? raw.lastBanner : '',
         lastNotified: typeof raw.lastNotified === 'string' ? raw.lastNotified : '',
+        aiEnabled: raw.aiEnabled === true,
+        aiKey: typeof raw.aiKey === 'string' ? raw.aiKey : '',
+        lastAi: typeof raw.lastAi === 'string' ? raw.lastAi : '',
       };
     }
   } catch {
@@ -1040,12 +1046,99 @@ function checkReminder() {
   }
 }
 
+/* ── AI 每日提醒 ────────────────────────────────────
+   纯前端直连 DeepSeek（已实测 CORS 放行）。
+   key 只存本机 localStorage，不上传；没有 key 就完全不发请求。
+   ──────────────────────────────────────────────────── */
+function buildAiPrompt() {
+  const t = todayISO();
+  const open = state.todos.filter((x) => !x.done);
+  const late = open.filter((x) => x.due && dayDiff(t, x.due) < 0);
+  const dueToday = open.filter((x) => x.due === t);
+  const upcoming = upcomingDays(3);
+
+  const lines = [`今天是 ${t} ${weekdayOf(t)}。`];
+  if (late.length) {
+    lines.push('已逾期：' + late.map((x) => `${x.text}（逾期 ${-dayDiff(t, x.due)} 天）`).join('、'));
+  }
+  if (dueToday.length) {
+    lines.push('今天到期：' + dueToday.map((x) => x.text).join('、'));
+  }
+  if (!late.length && !dueToday.length && open.length) {
+    lines.push('今天没有到期的，手上还有 ' + open.length + ' 件待办。');
+  }
+  if (upcoming.length) {
+    lines.push('最近的日子：' + upcoming.map((r) => `${r.d.title}（${r.diff} 天后）`).join('、'));
+  }
+  if (lines.length === 1) lines.push('手上没有待办，也没有临近的日子。');
+  return lines.join('\n');
+}
+
+async function callDeepSeek(key, prompt) {
+  const res = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
+    body: JSON.stringify({
+      model: 'deepseek-chat',
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是用户的私人日程助理。根据用户今天的情况，用一句简体中文（不超过 45 个字）提醒他今天最该注意的事。只输出这句话，不要解释、不要加引号。',
+        },
+        { role: 'user', content: prompt },
+      ],
+      max_tokens: 120,
+      temperature: 0.7,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error('HTTP ' + res.status + (detail ? ' ' + detail.slice(0, 80) : ''));
+  }
+  const data = await res.json();
+  return String(
+    (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || ''
+  ).trim();
+}
+
+/** 生成并展示 AI 提醒；force=true 时忽略"今天已提醒过"。 */
+async function aiRemind(force) {
+  if (!settings.aiEnabled || !settings.aiKey) {
+    $('#aiBar').hidden = true;
+    return;
+  }
+  if (!force && settings.lastAi === todayISO()) return;
+
+  const bar = $('#aiBar');
+  const textEl = $('#aiText');
+  bar.hidden = false;
+  textEl.textContent = 'AI 正在想…';
+
+  try {
+    const text = await callDeepSeek(settings.aiKey, buildAiPrompt());
+    if (!text) throw new Error('空回复');
+    textEl.textContent = text;
+    settings.lastAi = todayISO();
+    saveSettings();
+  } catch (e) {
+    textEl.textContent = 'AI 提醒失败：' + e.message;
+    showToast('AI 提醒失败：' + e.message);
+  }
+}
+
 function renderSettingState() {
   $('#setRemindAt').value = settings.remindAt;
 
   const sp = $('#toggleSpeak');
   sp.setAttribute('aria-pressed', String(settings.autoSpeak));
   sp.textContent = settings.autoSpeak ? '开' : '关';
+
+  const ai = $('#toggleAi');
+  ai.setAttribute('aria-pressed', String(settings.aiEnabled));
+  ai.textContent = settings.aiEnabled ? '开' : '关';
+  $('#aiHint').textContent = settings.aiKey ? '每天第一次打开给一句提醒' : '先填下面那栏 API Key';
+  $('#setAiKey').value = settings.aiKey;
 
   const tn = $('#toggleNotify');
   const hint = $('#notifyHint');
@@ -1138,10 +1231,39 @@ $('#reminderOk').addEventListener('click', () => {
   $('#reminderBar').hidden = true;
 });
 
+/* AI 提醒：开关、Key 保存、关闭横幅 */
+$('#toggleAi').addEventListener('click', () => {
+  if (!settings.aiKey) {
+    showToast('先在下面那栏填 DeepSeek 的 API Key。');
+    return;
+  }
+  settings.aiEnabled = !settings.aiEnabled;
+  if (settings.aiEnabled) settings.lastAi = '';
+  saveSettings();
+  renderSettingState();
+  if (settings.aiEnabled) aiRemind(true);
+});
+
+$('#setAiKey').addEventListener('change', (e) => {
+  const v = e.target.value.trim();
+  settings.aiKey = v;
+  if (!v) settings.aiEnabled = false;
+  saveSettings();
+  renderSettingState();
+  showToast(v ? 'Key 已保存（只存在这台设备）' : '已清空 Key，AI 提醒关闭。');
+});
+
+$('#aiOk').addEventListener('click', () => {
+  settings.lastAi = todayISO();
+  saveSettings();
+  $('#aiBar').hidden = true;
+});
+
 /* ── 启动 ──────────────────────────────────────────── */
 loadSettings();
 renderSettingState();
 checkReminder();
+aiRemind(false);
 
 $('#btnSpeak').addEventListener('click', () => speakNow(true));
 
