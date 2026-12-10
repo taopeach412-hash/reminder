@@ -89,6 +89,32 @@ function save() {
   } catch {
     showToast('存不下了：浏览器存储被禁用或已满。');
   }
+  syncToCloud();
+}
+
+/* ── 云同步：把数据推给 Worker，由它定时提醒 ─────────── */
+let syncTimer = 0;
+function syncToCloud() {
+  if (!settings.cloudEnabled || !settings.cloudUrl || !settings.cloudToken) return;
+  clearTimeout(syncTimer);
+  // 防抖 2 秒，避免连续编辑时狂发请求
+  syncTimer = setTimeout(async () => {
+    try {
+      const res = await fetch(settings.cloudUrl.replace(/\/+$/, '') + '/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: settings.cloudToken,
+          todos: state.todos,
+          days: state.days,
+          settings: { morningAt: settings.aiMorning, eveningAt: settings.aiEvening },
+        }),
+      });
+      if (!res.ok) console.warn('云同步失败 HTTP ' + res.status);
+    } catch (e) {
+      console.warn('云同步失败: ' + e.message);
+    }
+  }, 2000);
 }
 
 /* ── 摘要与格式化 ──────────────────────────────────── */
@@ -779,6 +805,11 @@ let settings = {
   aiEnabled: false,
   aiKey: '',
   lastAi: '',
+  cloudEnabled: false,
+  cloudUrl: '',
+  cloudToken: '',
+  aiMorning: '08:00',
+  aiEvening: '20:00',
 };
 let lastSpeakAt = 0;
 let pendingAutoSpeak = false;
@@ -808,6 +839,11 @@ function loadSettings() {
         aiEnabled: raw.aiEnabled === true,
         aiKey: typeof raw.aiKey === 'string' ? raw.aiKey : '',
         lastAi: typeof raw.lastAi === 'string' ? raw.lastAi : '',
+        cloudEnabled: raw.cloudEnabled === true,
+        cloudUrl: typeof raw.cloudUrl === 'string' ? raw.cloudUrl : '',
+        cloudToken: typeof raw.cloudToken === 'string' ? raw.cloudToken : '',
+        aiMorning: /^\d{2}:\d{2}$/.test(raw.aiMorning || '') ? raw.aiMorning : '08:00',
+        aiEvening: /^\d{2}:\d{2}$/.test(raw.aiEvening || '') ? raw.aiEvening : '20:00',
       };
     }
   } catch {
@@ -1140,6 +1176,15 @@ function renderSettingState() {
   $('#aiHint').textContent = settings.aiKey ? '每天第一次打开给一句提醒' : '先填下面那栏 API Key';
   $('#setAiKey').value = settings.aiKey;
 
+  const cl = $('#toggleCloud');
+  cl.setAttribute('aria-pressed', String(settings.cloudEnabled));
+  cl.textContent = settings.cloudEnabled ? '开' : '关';
+  $('#cloudHint').textContent = settings.cloudUrl
+    ? (settings.cloudEnabled ? '已连到 Worker，定时推送中' : '已填地址，点开才生效')
+    : '先填下面两栏';
+  $('#setCloudUrl').value = settings.cloudUrl;
+  $('#setCloudToken').value = settings.cloudToken;
+
   const tn = $('#toggleNotify');
   const hint = $('#notifyHint');
   if (!('Notification' in window)) {
@@ -1259,11 +1304,41 @@ $('#aiOk').addEventListener('click', () => {
   $('#aiBar').hidden = true;
 });
 
+/* 云同步：开关与配置 */
+$('#toggleCloud').addEventListener('click', () => {
+  if (!settings.cloudUrl || !settings.cloudToken) {
+    showToast('先填 Worker 地址和同步口令。');
+    return;
+  }
+  settings.cloudEnabled = !settings.cloudEnabled;
+  saveSettings();
+  renderSettingState();
+  if (settings.cloudEnabled) {
+    syncToCloud();
+    showToast('已开启，数据会同步到你的 Worker。');
+  } else {
+    showToast('云端提醒已关闭（数据不再上传）。');
+  }
+});
+
+$('#setCloudUrl').addEventListener('change', (e) => {
+  settings.cloudUrl = e.target.value.trim();
+  saveSettings();
+  renderSettingState();
+});
+
+$('#setCloudToken').addEventListener('change', (e) => {
+  settings.cloudToken = e.target.value.trim();
+  saveSettings();
+  renderSettingState();
+});
+
 /* ── 启动 ──────────────────────────────────────────── */
 loadSettings();
 renderSettingState();
 checkReminder();
 aiRemind(false);
+syncToCloud();
 
 $('#btnSpeak').addEventListener('click', () => speakNow(true));
 
