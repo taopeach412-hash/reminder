@@ -94,11 +94,14 @@ function save() {
 
 /* ── 云同步：把数据推给 Worker，由它定时提醒 ─────────── */
 let syncTimer = 0;
-function syncToCloud() {
-  if (!settings.cloudEnabled || !settings.cloudUrl || !settings.cloudToken) return;
-  clearTimeout(syncTimer);
-  // 防抖 2 秒，避免连续编辑时狂发请求
-  syncTimer = setTimeout(async () => {
+function syncToCloud(manual) {
+  if (!settings.cloudUrl || !settings.cloudToken) {
+    if (manual) showToast('先填 Worker 地址和同步口令。');
+    return;
+  }
+  if (!settings.cloudEnabled && !manual) return;
+
+  const run = async () => {
     try {
       const res = await fetch(settings.cloudUrl.replace(/\/+$/, '') + '/api/sync', {
         method: 'POST',
@@ -110,11 +113,23 @@ function syncToCloud() {
           settings: { morningAt: settings.aiMorning, eveningAt: settings.aiEvening },
         }),
       });
-      if (!res.ok) console.warn('云同步失败 HTTP ' + res.status);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json().catch(() => ({}));
+      if (manual) showToast('同步成功：' + (data.todos || 0) + ' 条待办、' + (data.days || 0) + ' 个日子已上传');
+      return true;
     } catch (e) {
-      console.warn('云同步失败: ' + e.message);
+      if (manual) showToast('同步失败：' + e.message);
+      else console.warn('云同步失败: ' + e.message);
+      return false;
     }
-  }, 2000);
+  };
+
+  if (manual) {
+    clearTimeout(syncTimer);
+    return run();
+  }
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(run, 2000);
 }
 
 /* ── 摘要与格式化 ──────────────────────────────────── */
@@ -1335,6 +1350,15 @@ $('#setCloudToken').addEventListener('change', (e) => {
   settings.cloudToken = e.target.value.trim();
   saveSettings();
   renderSettingState();
+});
+
+$('#syncNow').addEventListener('click', () => {
+  if (!settings.cloudEnabled) {
+    settings.cloudEnabled = true;
+    saveSettings();
+    renderSettingState();
+  }
+  syncToCloud(true);
 });
 
 /* ── 启动 ──────────────────────────────────────────── */
